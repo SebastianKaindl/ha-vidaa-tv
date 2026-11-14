@@ -15,6 +15,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from vidaa import keys
+
 from .coordinator import VidaaTVDataUpdateCoordinator
 from .entity import VidaaTVEntity
 
@@ -189,23 +191,23 @@ class VidaaTVMediaPlayer(VidaaTVEntity, MediaPlayerEntity):
 
     async def async_media_play(self) -> None:
         """Send play command."""
-        await self.coordinator.async_send_key("KEY_PLAY")
+        await self.coordinator.async_send_key(keys.KEY_PLAY)
 
     async def async_media_pause(self) -> None:
         """Send pause command."""
-        await self.coordinator.async_send_key("KEY_PAUSE")
+        await self.coordinator.async_send_key(keys.KEY_PAUSE)
 
     async def async_media_stop(self) -> None:
         """Send stop command."""
-        await self.coordinator.async_send_key("KEY_STOP")
+        await self.coordinator.async_send_key(keys.KEY_STOP)
 
     async def async_media_next_track(self) -> None:
         """Send next track command."""
-        await self.coordinator.async_send_key("KEY_FAST_FORWARD")
+        await self.coordinator.async_send_key(keys.KEY_FAST_FORWARD)
 
     async def async_media_previous_track(self) -> None:
         """Send previous track command."""
-        await self.coordinator.async_send_key("KEY_REWIND")
+        await self.coordinator.async_send_key(keys.KEY_REWIND)
 
     async def async_play_media(
         self, media_type: str, media_id: str, **kwargs: Any
