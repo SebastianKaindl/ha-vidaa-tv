@@ -32,6 +32,7 @@ from .const import (
     CONF_SW_VERSION,
     DEFAULT_NAME,
     DEFAULT_PORT,
+    TOKEN_STORAGE_FILE,
     TIMEOUT_CONNECT,
     SCAN_INTERVAL,
 )
@@ -111,7 +112,26 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def _get_storage(self) -> TokenStorage:
         """Get token storage in HA config directory."""
         config_dir = Path(self.hass.config.config_dir)
-        return TokenStorage(config_dir / ".vidaa_tv_tokens.json")
+        return TokenStorage(config_dir / TOKEN_STORAGE_FILE)
+
+    async def _async_clear_stored_token(self) -> None:
+        """Forget any token stored for this TV before pairing.
+
+        The library reuses a stored token as the MQTT password whenever it
+        finds one. If the TV no longer accepts it (expired early, TV reset or
+        firmware update), the connection is refused and the library does not
+        fall back to fresh credentials, so pairing could never start again.
+        Pairing issues a new token, so the old one is never needed here.
+        """
+        storage = self._get_storage()
+
+        def _clear() -> None:
+            # Tokens are keyed by MAC, or by host when no MAC was known.
+            if self._mac:
+                storage.delete_token(device_id=self._mac, port=self._port)
+            storage.delete_token(host=self._host, port=self._port)
+
+        await self.hass.async_add_executor_job(_clear)
 
     async def _async_create_client(self) -> AsyncVidaaTV:
         """Create an AsyncVidaaTV client with current settings.
@@ -151,11 +171,16 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._host = host
             self._port = user_input.get(CONF_PORT, DEFAULT_PORT)
 
+            # A configured TV is re-paired through reauth, not a new entry.
+            # Abort before clearing its stored token below.
+            self._async_abort_entries_match({CONF_HOST: host})
+
             # Resolve MAC from ARP
             self._mac = await self._async_resolve_mac()
 
-            # Connect and start pairing
+            # Connect and start pairing with fresh credentials
             await self._async_cleanup_client()
+            await self._async_clear_stored_token()
             self._tv = await self._async_create_client()
 
             try:
@@ -251,8 +276,10 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         await self._tv.async_disconnect()
                         self._tv = None
 
-                        # Set unique ID
-                        if self._device_id:
+                        # Set unique ID. Not on reauth: the entry being
+                        # re-paired already has this ID, so the check would
+                        # abort as "already configured" before saving.
+                        if self._device_id and self.source != config_entries.SOURCE_REAUTH:
                             await self.async_set_unique_id(
                                 self._device_id.replace(":", "").lower()
                             )
@@ -357,11 +384,15 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm the discovered device, then proceed to pairing."""
         if user_input is not None:
+            # Abort before clearing the stored token of a configured TV
+            self._async_abort_entries_match({CONF_HOST: self._host})
+
             # Resolve MAC
             self._mac = await self._async_resolve_mac()
 
-            # Connect and start pairing
+            # Connect and start pairing with fresh credentials
             await self._async_cleanup_client()
+            await self._async_clear_stored_token()
             self._tv = await self._async_create_client()
 
             try:
@@ -414,6 +445,7 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Confirm reauth and trigger pairing."""
         if user_input is not None:
             await self._async_cleanup_client()
+            await self._async_clear_stored_token()
             self._tv = await self._async_create_client()
 
             try:

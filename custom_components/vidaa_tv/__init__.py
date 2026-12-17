@@ -10,7 +10,12 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -21,12 +26,13 @@ from .const import (
     CONF_MAC,
     DEFAULT_PORT,
     PLATFORMS,
+    TOKEN_STORAGE_FILE,
     SERVICE_SEND_KEY,
     SERVICE_LAUNCH_APP,
     ATTR_KEY,
     ATTR_APP,
 )
-from .coordinator import VidaaTVDataUpdateCoordinator
+from .coordinator import VidaaTVDataUpdateCoordinator, async_token_rejected
 
 from vidaa.keys import ALL_KEYS
 
@@ -66,7 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: VidaaTVConfigEntry) -> b
 
     # Set up token storage in HA config directory
     config_dir = Path(hass.config.config_dir)
-    storage = TokenStorage(config_dir / ".vidaa_tv_tokens.json")
+    storage = TokenStorage(config_dir / TOKEN_STORAGE_FILE)
 
     # Create the async TV client (certs are bundled in vidaa-control library)
     tv = AsyncVidaaTV(
@@ -81,13 +87,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: VidaaTVConfigEntry) -> b
     # Try to connect
     try:
         connected = await tv.async_connect(timeout=10)
-        if not connected:
-            raise ConfigEntryNotReady("Failed to connect to TV")
-    except ConfigEntryNotReady:
-        raise
     except Exception as err:
         _LOGGER.debug("Error connecting to TV: %s", err)
         raise ConfigEntryNotReady("Error connecting to TV") from err
+
+    if not connected:
+        if await async_token_rejected(hass, entry):
+            # TV is on but refuses the stored token: retrying cannot help,
+            # so start the re-authentication flow (new PIN on the TV).
+            raise ConfigEntryAuthFailed(
+                "TV refused the stored token. Please re-pair with the TV."
+            )
+        raise ConfigEntryNotReady("Failed to connect to TV")
 
     # Create coordinator for data updates
     coordinator = VidaaTVDataUpdateCoordinator(hass, tv, entry)

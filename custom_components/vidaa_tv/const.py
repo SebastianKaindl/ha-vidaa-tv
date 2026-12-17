@@ -19,6 +19,9 @@ CONF_SW_VERSION: Final = "sw_version"
 DEFAULT_PORT: Final = 36669
 DEFAULT_NAME: Final = "Vidaa TV"
 
+# Token file in the HA config directory, shared with the vidaa library
+TOKEN_STORAGE_FILE: Final = ".vidaa_tv_tokens.json"
+
 # Timeouts
 TIMEOUT_CONNECT: Final = 10
 TIMEOUT_COMMAND: Final = 5

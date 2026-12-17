@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -14,10 +16,57 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from vidaa import APPS, AsyncVidaaTV
+from vidaa.config import TokenStorage
 from vidaa.wol import wake_tv
-from .const import DOMAIN, SCAN_INTERVAL, STATE_FAKE_SLEEP, CONF_MAC, CONF_HOST, CONF_DEVICE_ID
+from .const import (
+    DOMAIN,
+    SCAN_INTERVAL,
+    STATE_FAKE_SLEEP,
+    CONF_MAC,
+    CONF_HOST,
+    CONF_PORT,
+    CONF_DEVICE_ID,
+    DEFAULT_PORT,
+    TOKEN_STORAGE_FILE,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_token_rejected(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Return True if a failed connect means the TV refused the stored token.
+
+    The vidaa library reuses a stored token as the MQTT password and, once the
+    TV stops accepting it, never falls back to fresh credentials. That looks
+    the same as the TV being off, so tell the two apart: if a token is stored
+    and the TV still accepts TCP connections on its MQTT port, the TV is on
+    and turned the credentials away. Only re-pairing fixes that.
+    """
+    host = entry.data[CONF_HOST]
+    port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+    storage = TokenStorage(Path(hass.config.config_dir) / TOKEN_STORAGE_FILE)
+
+    token = await hass.async_add_executor_job(
+        lambda: storage.get_token(
+            device_id=entry.data.get(CONF_MAC), host=host, port=port
+        )
+    )
+    if not token:
+        # No usable token: the library used fresh credentials, not a token
+        return False
+
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=3
+        )
+    except (OSError, asyncio.TimeoutError):
+        return False  # TV off or unreachable
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:
+        pass
+    return True
 
 
 class VidaaTVDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -130,6 +179,10 @@ class VidaaTVDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 connected = await self.tv.async_connect(timeout=5)
                 if not connected:
                     self._available = False
+                    if await async_token_rejected(self.hass, self.entry):
+                        raise ConfigEntryAuthFailed(
+                            "TV refused the stored token. Please re-pair with the TV."
+                        )
                     raise UpdateFailed("Failed to connect to TV")
 
             self._available = True
@@ -186,6 +239,8 @@ class VidaaTVDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                          is_on, statetype, volume, app, source, time.monotonic() - start)
             return data
 
+        except (ConfigEntryAuthFailed, UpdateFailed):
+            raise
         except Exception as err:
             self._available = False
             error_str = str(err).lower()
